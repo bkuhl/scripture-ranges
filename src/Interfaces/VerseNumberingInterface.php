@@ -17,4 +17,6 @@ interface VerseNumberingInterface
     public function firstVerse(int $chapter): int;
 
     public function lastVerse(int $chapter): int;
+
+    public function hasVerse(int $chapter, int $verse): bool;
 }

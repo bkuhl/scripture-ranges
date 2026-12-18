@@ -45,8 +45,8 @@ ChapterRange::range(3, 5)             // Chapters 3-5 (full chapters)
 
 Some translations skip verse numbers (the CSB has no Acts 15:34, so Acts 15 has 40 verses and ends at
 verse 41). A book that implements `VerseNumberingInterface` tells the library its real first and last
-verse numbers, so whole chapters, references and combining use them instead of assuming verses run
-`1..chapterVerseCount()`:
+verse numbers, and which numbers exist, so whole chapters, references and combining use them instead of
+assuming verses run `1..chapterVerseCount()`:
 
 ```php
 use BKuhl\ScriptureRanges\Interfaces\BookInterface;
@@ -57,19 +57,21 @@ class Acts implements BookInterface, VerseNumberingInterface
     public function chapterCount(): int { return 28; }
     public function firstVerse(int $chapter): int { /* ... */ }
     public function lastVerse(int $chapter): int { /* 41 for chapter 15 */ }
+    public function hasVerse(int $chapter, int $verse): bool { /* false for 15:34 */ }
     // ...
 }
 
 $builder->with($acts, chapter: 15)->build()->reference(); // "Acts 15", covering 15:1-41
 ```
 
-Books without it keep working as before.
+Books without it are numbered `1..chapterVerseCount()`, as before.
 
 ## Ranges Across Books
 
-Pass `toBook` to run a range into a later book. It is split into one range per book, and the books
-between are resolved by position, so every book involved needs `VerseNumberingInterface` and your
-resolver must resolve a book by its position:
+Pass `toBook` to run a range into a later book. `chapter` is where it starts in the first book and
+`chapterEnd` is where it ends in `toBook`. It is split into one range per book, and the books between
+are resolved by position, so every book involved needs `VerseNumberingInterface` and your resolver
+must resolve a book by its position. `without()` can then exclude verses from any of those books:
 
 ```php
 $collection = $builder->with('Daniel', chapter: 6, chapterEnd: 2, toBook: 'Jonah')->build();
@@ -89,6 +91,93 @@ echo $collection->reference(); // "Daniel 6-Jonah 2"
 | Whole chapters, ending partway through one | `Acts 13-15:20` |
 | Starting partway through a chapter | `Acts 13:5-15:41` |
 | Across books | `Daniel 6-Jonah 2`, `Daniel 6:3-Jonah 2:5` |
+
+Ranges that run from the end of one book into the start of the next are joined, in whatever order
+they were added, when the earlier book implements `VerseNumberingInterface`. Otherwise books are
+listed in the order they were added.
+
+A collection's reference comes in two styles. Choose one on the builder or the collection; the
+default is exhaustive.
+
+**Exhaustive** shows every gap. Exclusions are left out, and when a book has several ranges they
+are listed in parentheses, even ranges that meet. Only whole chapters that follow each other
+collapse into one span. A range whose exclusions cover all of it is left out entirely.
+
+```php
+$builder->exhaustive()
+    ->with('John', 3)
+    ->without('John', 3, verse: 16, toVerse: 17)
+    ->build()->reference();                     // "John (3:1-15, 3:18-36)"
+
+$builder->exhaustive()
+    ->with('Genesis', 1, verse: 1, toVerse: 10)
+    ->with('Genesis', 1, verse: 11, toVerse: 31)
+    ->build()->reference();                     // "Genesis (1:1-10, 1:11-31)"
+
+$collection->exhaustive()->reference();         // "1 Samuel (16-24, 26-31)"
+```
+
+**Bookends** gives each book one span from its first verse to its last, ignoring gaps and
+exclusions. It names a verse only where the span starts or ends partway through a chapter.
+
+```php
+$builder->bookends()
+    ->with('Acts', 1, verse: 5, toVerse: 8)
+    ->with('Acts', 1, verse: 10, toVerse: 13)
+    ->build()->reference();                     // "Acts 1:5-13"
+
+$builder->bookends()
+    ->with('Acts', 2, 3)
+    ->with('Acts', 5, verse: 1, toVerse: 3)
+    ->build()->reference();                     // "Acts 2-5:3"
+
+$collection->bookends()->reference();           // "1 Samuel 16-31"
+```
+
+`exhaustive()` and `bookends()` on a collection change its style and return it. To use a style for a
+single call instead, pass it to `reference()`:
+
+```php
+use BKuhl\ScriptureRanges\ReferenceStyle;
+
+$collection->reference(ReferenceStyle::Bookends);   // this call only
+$collection->referenceStyle();                      // the collection's style
+```
+
+`hasConsecutiveChapters()` counts on from a book's last chapter into the next book's first when the
+earlier book implements `VerseNumberingInterface`.
+
+### Upgrading to 1.4
+
+References now always say what a range covers, for every book, so stored or compared reference
+strings can change:
+
+| Range | Before 1.4 | 1.4 |
+|---|---|---|
+| Luke 1:1 to 1:10 | `Luke 1:10` | `Luke 1:1-10` |
+| Genesis 1:5 to the end of the chapter | `Genesis 1:5` | `Genesis 1:5-31` |
+| Acts 13:5 to the end of chapter 15 | `Acts 13:5-15` | `Acts 13:5-15:41` |
+| Genesis 1:1-10 and Genesis 1:11-31 | `Genesis (1:10, 1:11-31)` | `Genesis (1:1-10, 1:11-31)` |
+| Genesis 1 twice | `Genesis (1-1)` | `Genesis 1` |
+| Genesis 1-2 and Genesis 2-3 | `Genesis (1-3)` | `Genesis 1-3` |
+| Genesis 1, Genesis 1:5-25 and Genesis 2 | `Genesis (1, 1:5-25, 2)` | `Genesis (1-2)` |
+| John 3 without 3:16-17 | `John 3` | `John (3:1-15, 3:18-36)` |
+
+Ranges that overlap are merged, so no verse is listed twice. Ranges that only meet, like Genesis
+1:1-10 and 1:11-31, are still listed apart. A collection's `reference()` also shows exclusions by
+default (the John row). Use `bookends()` for a reference without them.
+
+`without()` with a `chapterEnd` past `chapter` and no `toVerse` now excludes through the end of
+`chapterEnd`, as `with()` does. Within one chapter it still excludes a single verse:
+
+| Call | Before 1.4 | 1.4 |
+|---|---|---|
+| `without('Genesis', 2, 4)` | 2:1 through 4:1 | chapters 2-4 |
+| `without('Genesis', 2, 4, verse: 5)` | 2:5 through 4:5 | 2:5 through the end of chapter 4 |
+| `without('John', 3, 3, verse: 16)` | 3:16 | 3:16 (unchanged) |
+
+`ScriptureRange::reference()` still names a single range's bounds and ignores its exclusions. Use a
+collection's `reference()` to show them.
 
 ## Book Resolvers
 

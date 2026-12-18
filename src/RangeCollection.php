@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BKuhl\ScriptureRanges;
 
+use BKuhl\ScriptureRanges\Interfaces\BookInterface;
 use BKuhl\ScriptureRanges\Interfaces\VerseInterface;
 use BKuhl\ScriptureRanges\Interfaces\VerseNumberingInterface;
 
@@ -13,6 +14,8 @@ class RangeCollection
      * @var ScriptureRange[]
      */
     private array $ranges = [];
+
+    private ReferenceStyle $referenceStyle = ReferenceStyle::Exhaustive;
 
     public function __construct(
         private ?string $id = null,
@@ -79,10 +82,11 @@ class RangeCollection
 
     /**
      * Check if this collection has at least N consecutive full chapters across all ranges.
-     * 
-     * Checks for consecutive chapters within ranges and across ranges if they're in the same
-     * book and the ranges are consecutive (e.g., Genesis 1-2 in one range, Genesis 3-4 in another).
-     * 
+     *
+     * Ranges in a book are combined first, so Genesis 1-2 and Genesis 3-4 count as four. The count
+     * carries from a book's last chapter into chapter 1 of the next book when the earlier book
+     * implements VerseNumberingInterface, since only that says which chapter is last.
+     *
      * @param int $minimumCount Minimum number of consecutive full chapters required
      * @return bool True if at least N consecutive full chapters are found across ranges
      */
@@ -92,20 +96,21 @@ class RangeCollection
             return false;
         }
 
-        // Group ranges by book
-        $rangesByBook = [];
-        foreach ($this->ranges as $range) {
-            $bookName = $range->book()->name();
-            if (!isset($rangesByBook[$bookName])) {
-                $rangesByBook[$bookName] = [];
-            }
-            $rangesByBook[$bookName][] = $range;
-        }
+        $byBook = array_values($this->groupByBook($this->ranges));
+        usort($byBook, fn (array $a, array $b) => $a[0]->book()->position() <=> $b[0]->book()->position());
 
-        // Check each book's ranges for consecutive chapters
-        foreach ($rangesByBook as $bookRanges) {
-            if ($this->checkBookRangesForConsecutiveChapters($bookRanges, $minimumCount)) {
-                return true;
+        $count = 0;
+        $previous = null;
+        foreach ($byBook as $bookRanges) {
+            $combined = count($bookRanges) === 1 ? $bookRanges[0] : ScriptureRange::combine($bookRanges);
+            $book = $combined->book();
+
+            foreach ($combined->fullChapters() as $chapter) {
+                $count = $previous !== null && $this->followsChapter($previous, $book, $chapter) ? $count + 1 : 1;
+                if ($count >= $minimumCount) {
+                    return true;
+                }
+                $previous = [$book, $chapter];
             }
         }
 
@@ -113,26 +118,34 @@ class RangeCollection
     }
 
     /**
-     * Check if ranges in the same book have consecutive chapters across them.
-     * 
-     * Uses ScriptureRangeCombiner to combine ranges first, then checks for consecutive chapters.
-     * This approach is preferred because:
-     * - It ensures correctness by properly handling overlapping ranges, gaps, and exclusions
-     * - It reuses well-tested combination logic
-     * - It's simpler than implementing custom multi-range chapter checking
-     * - Performance is comparable since both approaches iterate through chapters
+     * @param array{BookInterface, int} $previous
      */
-    private function checkBookRangesForConsecutiveChapters(array $ranges, int $minimumCount): bool
+    private function followsChapter(array $previous, BookInterface $book, int $chapter): bool
     {
-        if (count($ranges) === 1) {
-            // Single range - use its own method
-            return $ranges[0]->hasConsecutiveChapters($minimumCount);
+        [$previousBook, $previousChapter] = $previous;
+
+        if ($previousBook->name() === $book->name()) {
+            return $chapter === $previousChapter + 1;
         }
 
-        // Combine all ranges into a single range, then check for consecutive chapters
-        // The combiner properly handles overlaps, gaps, and exclusions
-        $combined = ScriptureRange::combine($ranges);
-        return $combined->hasConsecutiveChapters($minimumCount);
+        return $chapter === 1
+            && $book->position() === $previousBook->position() + 1
+            && $previousBook instanceof VerseNumberingInterface
+            && $previousChapter === $previousBook->chapterCount();
+    }
+
+    /**
+     * @param ScriptureRange[] $ranges
+     * @return array<string, list<ScriptureRange>> Ranges by book name, books in the order first added
+     */
+    private function groupByBook(array $ranges): array
+    {
+        $byBook = [];
+        foreach ($ranges as $range) {
+            $byBook[$range->book()->name()][] = $range;
+        }
+
+        return $byBook;
     }
 
     public function toArray(): array
@@ -157,44 +170,77 @@ class RangeCollection
         return json_encode($this->toArray(), JSON_PRETTY_PRINT);
     }
 
-    public function reference(): string
+    /**
+     * @see ReferenceStyle::Exhaustive
+     */
+    public function exhaustive(): self
     {
-        if (empty($this->ranges)) {
-            return '';
-        }
+        return $this->setReferenceStyle(ReferenceStyle::Exhaustive);
+    }
 
-        // Group ranges by book
-        $bookRanges = [];
-        foreach ($this->ranges as $range) {
-            $bookName = $range->book()->name();
-            if (!isset($bookRanges[$bookName])) {
-                $bookRanges[$bookName] = [];
+    /**
+     * @see ReferenceStyle::Bookends
+     */
+    public function bookends(): self
+    {
+        return $this->setReferenceStyle(ReferenceStyle::Bookends);
+    }
+
+    public function setReferenceStyle(ReferenceStyle $style): self
+    {
+        $this->referenceStyle = $style;
+
+        return $this;
+    }
+
+    public function referenceStyle(): ReferenceStyle
+    {
+        return $this->referenceStyle;
+    }
+
+    /**
+     * Books are listed in the order they were added. Ranges that run from the end of one book into
+     * the start of the next are joined ("Daniel 6-Jonah 2") whatever order they were added in.
+     *
+     * @param ReferenceStyle|null $style Overrides the collection's style for this call
+     */
+    public function reference(?ReferenceStyle $style = null): string
+    {
+        $byBook = ($style ?? $this->referenceStyle) === ReferenceStyle::Bookends
+            ? array_map(fn (array $bookRanges) => [$this->span($bookRanges)], $this->groupByBook($this->ranges))
+            : array_map(
+                fn (array $bookRanges) => $this->withoutOverlaps($bookRanges),
+                $this->groupByBook(array_merge(...array_map(fn (ScriptureRange $range) => $range->includedRanges(), array_values($this->ranges))))
+            );
+
+        // Books are found by position to join them, so a position shared by two books (a placeholder) joins neither.
+        $positionCounts = array_count_values(array_map(fn (array $bookRanges) => $bookRanges[0]->book()->position(), $byBook));
+        $onlyRangeByPosition = [];
+        foreach ($byBook as $bookRanges) {
+            $position = $bookRanges[0]->book()->position();
+            if (count($bookRanges) === 1 && $positionCounts[$position] === 1) {
+                $onlyRangeByPosition[$position] = $bookRanges[0];
             }
-            $bookRanges[$bookName][] = $range;
         }
 
         $references = [];
-        $run = [];
-        foreach ($bookRanges as $bookName => $ranges) {
-            if (count($ranges) === 1 && $run !== [] && $this->continuesIntoNextBook(end($run), $ranges[0])) {
-                $run[] = $ranges[0];
+        $written = [];
+        foreach ($byBook as $bookName => $bookRanges) {
+            if (isset($written[$bookName])) {
                 continue;
             }
 
-            if ($run !== []) {
-                $references[] = $this->formatRun($run);
-                $run = [];
-            }
-
-            if (count($ranges) === 1) {
-                $run = [$ranges[0]];
+            $position = $bookRanges[0]->book()->position();
+            if (!isset($onlyRangeByPosition[$position]) || $onlyRangeByPosition[$position] !== $bookRanges[0]) {
+                $references[] = $this->formatBookReference($bookName, $bookRanges);
                 continue;
             }
 
-            $references[] = $this->formatBookReference($bookName, $ranges);
-        }
+            $run = $this->runThrough($onlyRangeByPosition, $position);
+            foreach ($run as $range) {
+                $written[$range->book()->name()] = true;
+            }
 
-        if ($run !== []) {
             $references[] = $this->formatRun($run);
         }
 
@@ -202,9 +248,25 @@ class RangeCollection
     }
 
     /**
-     * Whether $next starts the book after the one $previous runs to the end of, as a range built
-     * across books is: Daniel 6-12, Hosea, ... Jonah 1-2.
+     * @param array<int, ScriptureRange> $onlyRangeByPosition Books with a single range, by position
+     * @return list<ScriptureRange> The run of books joined to the one at $position
      */
+    private function runThrough(array $onlyRangeByPosition, int $position): array
+    {
+        while (isset($onlyRangeByPosition[$position - 1])
+            && $this->continuesIntoNextBook($onlyRangeByPosition[$position - 1], $onlyRangeByPosition[$position])) {
+            $position--;
+        }
+
+        $run = [$onlyRangeByPosition[$position]];
+        while (isset($onlyRangeByPosition[$position + 1])
+            && $this->continuesIntoNextBook($onlyRangeByPosition[$position], $onlyRangeByPosition[$position + 1])) {
+            $run[] = $onlyRangeByPosition[++$position];
+        }
+
+        return $run;
+    }
+
     private function continuesIntoNextBook(ScriptureRange $previous, ScriptureRange $next): bool
     {
         $book = $previous->book();
@@ -263,6 +325,50 @@ class RangeCollection
         return $bookName . ' (' . implode(', ', $parts) . ')';
     }
 
+    /**
+     * @param list<ScriptureRange> $ranges
+     */
+    private function span(array $ranges): ScriptureRange
+    {
+        $start = min(array_map(fn (ScriptureRange $range) => [$range->startChapter(), $range->startVerse()], $ranges));
+        $end = max(array_map(fn (ScriptureRange $range) => [$range->endChapter(), $range->endVerse()], $ranges));
+
+        return new ScriptureRange($ranges[0]->book(), $start[0], $end[0], $start[1], $end[1]);
+    }
+
+    /**
+     * Ranges that share a verse become one, so no verse is listed twice. Ranges that only meet stay
+     * apart, which is what makes Exhaustive show where each one starts.
+     *
+     * @param list<ScriptureRange> $ranges
+     * @return list<ScriptureRange>
+     */
+    private function withoutOverlaps(array $ranges): array
+    {
+        usort($ranges, fn (ScriptureRange $a, ScriptureRange $b) => [$a->startChapter(), $a->startVerse()] <=> [$b->startChapter(), $b->startVerse()]);
+
+        $merged = [];
+        foreach ($ranges as $range) {
+            $last = end($merged);
+            if ($last === false || [$range->startChapter(), $range->startVerse()] > [$last->endChapter(), $last->endVerse()]) {
+                $merged[] = $range;
+                continue;
+            }
+
+            if ([$range->endChapter(), $range->endVerse()] > [$last->endChapter(), $last->endVerse()]) {
+                $merged[array_key_last($merged)] = new ScriptureRange(
+                    $last->book(),
+                    $last->startChapter(),
+                    $range->endChapter(),
+                    $last->startVerse(),
+                    $range->endVerse()
+                );
+            }
+        }
+
+        return $merged;
+    }
+
     private function groupConsecutiveChapters(array $ranges): array
     {
         $groups = [];
@@ -293,18 +399,10 @@ class RangeCollection
 
     private function isConsecutive(ScriptureRange $range1, ScriptureRange $range2): bool
     {
-        // Check if ranges are in the same book and consecutive
-        if ($range1->book()->name() !== $range2->book()->name()) {
-            return false;
-        }
-
-        // Range1 must run to the end of its chapter and range2 start the same or the next one
-        if ($range1->endChapter() === $range2->startChapter() || $range1->endChapter() + 1 === $range2->startChapter()) {
-            return VerseNumbering::endsChapter($range1->book(), $range1->endChapter(), $range1->endVerse())
-                && VerseNumbering::startsChapter($range2->book(), $range2->startChapter(), $range2->startVerse());
-        }
-
-        return false;
+        return $range1->book()->name() === $range2->book()->name()
+            && $range2->startChapter() === $range1->endChapter() + 1
+            && VerseNumbering::endsChapter($range1->book(), $range1->endChapter(), $range1->endVerse())
+            && VerseNumbering::startsChapter($range2->book(), $range2->startChapter(), $range2->startVerse());
     }
 
     private function formatChapterGroup(array $ranges): string
@@ -313,31 +411,16 @@ class RangeCollection
             return $this->formatSingleRange($ranges[0]);
         }
 
-        $firstRange = $ranges[0];
-        $lastRange = end($ranges);
-
-        // Check if all ranges are full chapters
-        $allFullChapters = true;
+        // isConsecutive() only joins a range ending its chapter to one starting the next, so when
+        // every range is whole chapters the group is one unbroken run of chapters.
         foreach ($ranges as $range) {
-            $isStartAtChapterStart = VerseNumbering::startsChapter($range->book(), $range->startChapter(), $range->startVerse());
-            $isEndAtChapterEnd = VerseNumbering::endsChapter($range->book(), $range->endChapter(), $range->endVerse());
-            if (!$isStartAtChapterStart || !$isEndAtChapterEnd) {
-                $allFullChapters = false;
-                break;
+            if (!VerseNumbering::startsChapter($range->book(), $range->startChapter(), $range->startVerse())
+                || !VerseNumbering::endsChapter($range->book(), $range->endChapter(), $range->endVerse())) {
+                return implode(', ', array_map(fn (ScriptureRange $range) => $this->formatSingleRange($range), $ranges));
             }
         }
 
-        if ($allFullChapters) {
-            // All ranges are full chapters - use chapter range format
-            return $firstRange->startChapter() . '-' . $lastRange->endChapter();
-        } else {
-            // Mixed ranges - format each range individually
-            $parts = [];
-            foreach ($ranges as $range) {
-                $parts[] = $this->formatSingleRange($range);
-            }
-            return implode(', ', $parts);
-        }
+        return $ranges[0]->startChapter() . '-' . end($ranges)->endChapter();
     }
 
     private function formatSingleRange(ScriptureRange $range): string

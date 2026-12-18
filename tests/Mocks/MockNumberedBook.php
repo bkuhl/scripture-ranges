@@ -88,11 +88,20 @@ class MockNumberedBook implements BookInterface, VerseNumberingInterface
         return end($numbers);
     }
 
+    public function hasVerse(int $chapter, int $verse): bool
+    {
+        return in_array($verse, $this->numbers($chapter), true);
+    }
+
     /**
      * @return list<int>
      */
     private function numbers(int $chapter): array
     {
+        if ($chapter < 1 || $chapter > $this->chapterCount()) {
+            throw new \OutOfRangeException(sprintf('%s has no chapter %d', $this->name(), $chapter));
+        }
+
         [$missing, $last] = self::MISSING[$this->name()][$chapter] ?? [null, 20];
 
         return array_values(array_diff(range(1, $last), [$missing]));

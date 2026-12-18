@@ -58,8 +58,20 @@ class ConsecutiveChapterValidator
     }
 
     /**
-     * Check if a chapter is fully included (all verses 1 to chapter end are included).
-     * 
+     * Lazy, so a caller counting chapters can stop once it has enough.
+     *
+     * @return \Generator<int, int>
+     */
+    public function fullChapters(): \Generator
+    {
+        for ($chapter = $this->startChapter; $chapter <= $this->endChapter; $chapter++) {
+            if ($this->isFullChapter($chapter)) {
+                yield $chapter;
+            }
+        }
+    }
+
+    /**
      * Optimized: Chapters with correct boundaries and no exclusions are automatically full.
      * Only checks individual verses when exclusions exist.
      */
@@ -68,12 +80,10 @@ class ConsecutiveChapterValidator
         $firstVerse = VerseNumbering::firstVerse($this->book, $chapter);
         $lastVerse = VerseNumbering::lastVerse($this->book, $chapter);
 
-        // Start chapter must begin at its first verse
         if ($chapter === $this->startChapter && $this->startVerse > $firstVerse) {
             return false;
         }
         
-        // End chapter must extend to last verse
         if ($chapter === $this->endChapter && $this->endVerse < $lastVerse) {
             return false;
         }
@@ -83,7 +93,7 @@ class ConsecutiveChapterValidator
             if ($exclusion['startChapter'] <= $chapter && $exclusion['endChapter'] >= $chapter) {
                 // Has exclusions - verify all verses are still included
                 for ($verse = $firstVerse; $verse <= $lastVerse; $verse++) {
-                    if (!$this->isVerseIncluded($chapter, $verse)) {
+                    if (VerseNumbering::exists($this->book, $chapter, $verse) && !$this->isVerseIncluded($chapter, $verse)) {
                         return false;
                     }
                 }

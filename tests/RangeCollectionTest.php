@@ -243,7 +243,7 @@ class RangeCollectionTest extends TestCase
         $collection->addRange($range2);
         $collection->addRange($range3);
         
-        $this->assertEquals('Genesis (1, 1:5-25, 2)', $collection->reference());
+        $this->assertEquals('Genesis (1-2)', $collection->reference());
     }
 
     public function testGetReference1SamuelScenario(): void

@@ -191,7 +191,8 @@ class ScriptureRangeCombiner
     }
 
     /**
-     * Add an exclusion to a range
+     * Trims a single-chapter gap to verse numbers that exist, so a number the translation skips
+     * (Acts 15:34) doesn't become an exclusion.
      */
     private function addExclusionToRange(
         ScriptureRange $range,
@@ -200,6 +201,20 @@ class ScriptureRangeCombiner
         int $startVerse,
         int $endVerse
     ): void {
+        $book = $range->book();
+
+        while ($startVerse <= $endVerse && !VerseNumbering::exists($book, $startChapter, $startVerse)) {
+            $startVerse++;
+        }
+
+        while ($endVerse >= $startVerse && !VerseNumbering::exists($book, $endChapter, $endVerse)) {
+            $endVerse--;
+        }
+
+        if ($startVerse > $endVerse) {
+            return;
+        }
+
         $range->addExclusionUnsafe($startChapter, $endChapter, $startVerse, $endVerse);
     }
 }
