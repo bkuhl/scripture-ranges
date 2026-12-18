@@ -150,7 +150,7 @@ class RangeCollectionTest extends TestCase
         // Multiple ranges in different books
         $range3 = new ScriptureRange($this->lukeBook, 1, 1, 1, 10);
         $collection->addRange($range3);
-        $this->assertEquals('Genesis (1-3:15, 5-7:25), Luke 1:10', $collection->reference());
+        $this->assertEquals('Genesis (1-3:15, 5-7:25), Luke 1:1-10', $collection->reference());
     }
 
     public function testGetReferenceEmptyCollection(): void
@@ -216,7 +216,7 @@ class RangeCollectionTest extends TestCase
         $collection->addRange($range1);
         $collection->addRange($range2);
         
-        $this->assertEquals('Genesis 1-3:15, Luke 1:10', $collection->reference());
+        $this->assertEquals('Genesis 1-3:15, Luke 1:1-10', $collection->reference());
     }
 
     public function testGetReferenceWithSingleRange(): void
@@ -282,7 +282,7 @@ class RangeCollectionTest extends TestCase
         $collection->addRange($johnRange);
         
         $this->assertCount(3, $collection->getRanges());
-        $this->assertEquals('Genesis 1-3:15, Luke 1:10, John 1-2', $collection->reference());
+        $this->assertEquals('Genesis 1-3:15, Luke 1:1-10, John 1-2', $collection->reference());
     }
 
     public function testVerseContainmentAcrossMultipleBooks(): void

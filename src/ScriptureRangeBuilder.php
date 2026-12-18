@@ -7,6 +7,7 @@ namespace BKuhl\ScriptureRanges;
 use BKuhl\ScriptureRanges\Interfaces\BookInterface;
 use BKuhl\ScriptureRanges\Interfaces\BookResolverInterface;
 use BKuhl\ScriptureRanges\Interfaces\VerseInterface;
+use BKuhl\ScriptureRanges\Interfaces\VerseNumberingInterface;
 use InvalidArgumentException;
 
 class ScriptureRangeBuilder
@@ -33,12 +34,18 @@ class ScriptureRangeBuilder
         return $this;
     }
 
+    /**
+     * Add a range. With $toBook, the range runs from $book to $toBook: the rest of $book, every
+     * book between and $toBook up to the end chapter, one range per book. Those books must
+     * implement VerseNumberingInterface, and books between are resolved by position.
+     */
     public function with(
         mixed $book, 
         ChapterRange|int $chapter, 
         ?int $chapterEnd = null,
         mixed $verse = null, 
-        mixed $toVerse = null
+        mixed $toVerse = null,
+        mixed $toBook = null
     ): self {
         $bookInterface = $this->resolveBook($book);
         
@@ -50,30 +57,65 @@ class ScriptureRangeBuilder
             $startChapter = $chapter;
             $endChapter = $chapterEnd ?? $chapter;
         }
-        
-        // Resolve verse parameters
-        $fromVerse = $this->resolveVerse($verse) ?? 1;
-        $resolvedToVerse = $this->resolveVerse($toVerse);
-        
-        // Determine ending verse based on context
-        if ($resolvedToVerse !== null) {
-            $toVerse = $resolvedToVerse;
-        } else {
-            // Default to end of the target chapter
-            $targetChapter = ($chapter instanceof ChapterRange) ? $endChapter : $endChapter;
-            $toVerse = $bookInterface->chapterVerseCount($targetChapter);
+
+        $endBook = $toBook === null ? $bookInterface : $this->resolveBook($toBook);
+
+        if ($endBook->position() < $bookInterface->position()) {
+            throw new InvalidArgumentException(sprintf(
+                'A range cannot end in %s, which comes before %s.',
+                $endBook->name(),
+                $bookInterface->name()
+            ));
         }
 
-        $this->currentRange = new ScriptureRange(
-            $bookInterface,
-            $startChapter,
-            $endChapter,
-            $fromVerse,
-            $toVerse
-        );
+        $fromVerse = $this->resolveVerse($verse) ?? VerseNumbering::firstVerse($bookInterface, $startChapter);
+        $toVerse = $this->resolveVerse($toVerse) ?? VerseNumbering::lastVerse($endBook, $endChapter);
 
-        $this->collection->addRange($this->currentRange);
-        
+        if ($endBook->position() === $bookInterface->position()) {
+            return $this->addRange(new ScriptureRange($bookInterface, $startChapter, $endChapter, $fromVerse, $toVerse));
+        }
+
+        $this->addRange($this->toEndOfBook($bookInterface, $startChapter, $fromVerse));
+
+        for ($position = $bookInterface->position() + 1; $position < $endBook->position(); $position++) {
+            $this->addRange($this->toEndOfBook($this->resolveBook($position), 1, null));
+        }
+
+        return $this->addRange(new ScriptureRange(
+            $endBook,
+            1,
+            $endChapter,
+            VerseNumbering::firstVerse($endBook, 1),
+            $toVerse
+        ));
+    }
+
+    private function toEndOfBook(BookInterface $book, int $startChapter, ?int $fromVerse): ScriptureRange
+    {
+        if (!$book instanceof VerseNumberingInterface) {
+            throw new InvalidArgumentException(sprintf(
+                'A range across books needs %s to implement %s.',
+                $book->name(),
+                VerseNumberingInterface::class
+            ));
+        }
+
+        $lastChapter = $book->chapterCount();
+
+        return new ScriptureRange(
+            $book,
+            $startChapter,
+            $lastChapter,
+            $fromVerse ?? VerseNumbering::firstVerse($book, $startChapter),
+            VerseNumbering::lastVerse($book, $lastChapter)
+        );
+    }
+
+    private function addRange(ScriptureRange $range): self
+    {
+        $this->currentRange = $range;
+        $this->collection->addRange($range);
+
         return $this;
     }
 
@@ -100,7 +142,7 @@ class ScriptureRangeBuilder
         }
         
         // Resolve verse parameters
-        $fromVerse = $this->resolveVerse($verse) ?? 1;
+        $fromVerse = $this->resolveVerse($verse) ?? VerseNumbering::firstVerse($bookInterface, $startChapter);
         $resolvedToVerse = $this->resolveVerse($toVerse);
         
         // Determine ending verse based on context
@@ -110,7 +152,7 @@ class ScriptureRangeBuilder
             // For exclusions, default to end of range or single verse
             $targetChapter = ($chapter instanceof ChapterRange) ? $endChapter : $endChapter;
             $toVerse = ($chapter instanceof ChapterRange) 
-                ? $bookInterface->chapterVerseCount($targetChapter)
+                ? VerseNumbering::lastVerse($bookInterface, $targetChapter)
                 : $fromVerse; // For traditional syntax, default to single verse exclusion
         }
 

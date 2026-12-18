@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace BKuhl\ScriptureRanges;
 
 use BKuhl\ScriptureRanges\Interfaces\VerseInterface;
+use BKuhl\ScriptureRanges\Interfaces\VerseNumberingInterface;
 
 class RangeCollection
 {
@@ -173,11 +174,68 @@ class RangeCollection
         }
 
         $references = [];
+        $run = [];
         foreach ($bookRanges as $bookName => $ranges) {
+            if (count($ranges) === 1 && $run !== [] && $this->continuesIntoNextBook(end($run), $ranges[0])) {
+                $run[] = $ranges[0];
+                continue;
+            }
+
+            if ($run !== []) {
+                $references[] = $this->formatRun($run);
+                $run = [];
+            }
+
+            if (count($ranges) === 1) {
+                $run = [$ranges[0]];
+                continue;
+            }
+
             $references[] = $this->formatBookReference($bookName, $ranges);
         }
 
+        if ($run !== []) {
+            $references[] = $this->formatRun($run);
+        }
+
         return implode(', ', $references);
+    }
+
+    /**
+     * Whether $next starts the book after the one $previous runs to the end of, as a range built
+     * across books is: Daniel 6-12, Hosea, ... Jonah 1-2.
+     */
+    private function continuesIntoNextBook(ScriptureRange $previous, ScriptureRange $next): bool
+    {
+        $book = $previous->book();
+
+        return $book instanceof VerseNumberingInterface
+            && $next->book()->position() === $book->position() + 1
+            && $previous->endChapter() === $book->chapterCount()
+            && VerseNumbering::endsChapter($book, $previous->endChapter(), $previous->endVerse())
+            && $next->startChapter() === 1
+            && VerseNumbering::startsChapter($next->book(), 1, $next->startVerse());
+    }
+
+    /**
+     * @param ScriptureRange[] $run Ranges in consecutive books, each continuing the one before
+     */
+    private function formatRun(array $run): string
+    {
+        $first = $run[0];
+        $last = end($run);
+
+        if ($first === $last) {
+            return $first->reference();
+        }
+
+        $startsChapter = VerseNumbering::startsChapter($first->book(), $first->startChapter(), $first->startVerse());
+        $endsChapter = VerseNumbering::endsChapter($last->book(), $last->endChapter(), $last->endVerse());
+
+        $start = $startsChapter ? (string) $first->startChapter() : $first->startChapter() . ':' . $first->startVerse();
+        $end = $startsChapter && $endsChapter ? (string) $last->endChapter() : $last->endChapter() . ':' . $last->endVerse();
+
+        return $first->book()->name() . ' ' . $start . '-' . $last->book()->name() . ' ' . $end;
     }
 
     private function formatBookReference(string $bookName, array $ranges): string
@@ -240,23 +298,10 @@ class RangeCollection
             return false;
         }
 
-        // Check if the end of range1 is consecutive with the start of range2
-        if ($range1->endChapter() === $range2->startChapter()) {
-            // Same chapter - check if end verse of range1 is consecutive with start verse of range2
-            $range1EndVerse = $range1->endVerse();
-            $range2StartVerse = $range2->startVerse();
-            
-            // Check if range1 ends at the last verse of its chapter and range2 starts at verse 1
-            $isRange1EndAtChapterEnd = $range1EndVerse === $range1->book()->chapterVerseCount($range1->endChapter());
-            $isRange2StartAtChapterStart = $range2StartVerse === 1;
-            
-            return $isRange1EndAtChapterEnd && $isRange2StartAtChapterStart;
-        } elseif ($range1->endChapter() + 1 === $range2->startChapter()) {
-            // Consecutive chapters - check if range1 ends at chapter end and range2 starts at chapter start
-            $isRange1EndAtChapterEnd = $range1->endVerse() === $range1->book()->chapterVerseCount($range1->endChapter());
-            $isRange2StartAtChapterStart = $range2->startVerse() === 1;
-            
-            return $isRange1EndAtChapterEnd && $isRange2StartAtChapterStart;
+        // Range1 must run to the end of its chapter and range2 start the same or the next one
+        if ($range1->endChapter() === $range2->startChapter() || $range1->endChapter() + 1 === $range2->startChapter()) {
+            return VerseNumbering::endsChapter($range1->book(), $range1->endChapter(), $range1->endVerse())
+                && VerseNumbering::startsChapter($range2->book(), $range2->startChapter(), $range2->startVerse());
         }
 
         return false;
@@ -274,8 +319,8 @@ class RangeCollection
         // Check if all ranges are full chapters
         $allFullChapters = true;
         foreach ($ranges as $range) {
-            $isStartAtChapterStart = $range->startVerse() === 1;
-            $isEndAtChapterEnd = $range->endVerse() === $range->book()->chapterVerseCount($range->endChapter());
+            $isStartAtChapterStart = VerseNumbering::startsChapter($range->book(), $range->startChapter(), $range->startVerse());
+            $isEndAtChapterEnd = VerseNumbering::endsChapter($range->book(), $range->endChapter(), $range->endVerse());
             if (!$isStartAtChapterStart || !$isEndAtChapterEnd) {
                 $allFullChapters = false;
                 break;
@@ -297,37 +342,6 @@ class RangeCollection
 
     private function formatSingleRange(ScriptureRange $range): string
     {
-        $startChapter = $range->startChapter();
-        $endChapter = $range->endChapter();
-        $startVerse = $range->startVerse();
-        $endVerse = $range->endVerse();
-
-        // Check if it's a full chapter
-        $isStartAtChapterStart = $startVerse === 1;
-        $isEndAtChapterEnd = $endVerse === $range->book()->chapterVerseCount($endChapter);
-
-        if ($startChapter === $endChapter) {
-            // Same chapter
-            if ($isStartAtChapterStart && $isEndAtChapterEnd) {
-                return (string) $startChapter;
-            } elseif ($isStartAtChapterStart) {
-                return $startChapter . ':' . $endVerse;
-            } elseif ($isEndAtChapterEnd) {
-                // Even if it ends at chapter end, show the full range if it doesn't start at chapter start
-                return $startChapter . ':' . $startVerse . '-' . $endVerse;
-            } else {
-                if ($startVerse === $endVerse) {
-                    return $startChapter . ':' . $startVerse;
-                } else {
-                    return $startChapter . ':' . $startVerse . '-' . $endVerse;
-                }
-            }
-        } else {
-            // Different chapters
-            $startPart = $isStartAtChapterStart ? (string) $startChapter : $startChapter . ':' . $startVerse;
-            $endPart = $isEndAtChapterEnd ? (string) $endChapter : $endChapter . ':' . $endVerse;
-            
-            return $startPart . '-' . $endPart;
-        }
+        return $range->referenceWithinBook();
     }
-} 
+}

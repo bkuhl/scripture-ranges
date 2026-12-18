@@ -147,38 +147,37 @@ class ScriptureRange
 
     public function reference(): string
     {
-        $startVerse = $this->startVerse;
-        $endVerse = $this->endVerse;
-        
-        // Check if end verse is the last verse of the chapter
-        $isEndVerseLastOfChapter = $endVerse === $this->book->chapterVerseCount($this->endChapter);
-        
+        return $this->book->name() . ' ' . $this->referenceWithinBook();
+    }
+
+    /**
+     * The reference without its book name: "15", "15:1-20", "13-15:20" or "13:5-15:41".
+     */
+    public function referenceWithinBook(): string
+    {
+        $startsChapter = VerseNumbering::startsChapter($this->book, $this->startChapter, $this->startVerse);
+        $endsChapter = VerseNumbering::endsChapter($this->book, $this->endChapter, $this->endVerse);
+
         if ($this->startChapter === $this->endChapter) {
-            // Same chapter
-            if ($startVerse === 1 && $isEndVerseLastOfChapter) {
-                // Start at beginning and end at end of chapter
-                return sprintf('%s %d', $this->book->name(), $this->startChapter);
-            } elseif ($startVerse === 1) {
-                // Start at beginning of chapter
-                return sprintf('%s %d:%d', $this->book->name(), $this->startChapter, $endVerse);
-            } elseif ($isEndVerseLastOfChapter) {
-                // End at end of chapter
-                return sprintf('%s %d:%d', $this->book->name(), $this->startChapter, $startVerse);
-            } else {
-                // Both verses specified
-                if ($startVerse === $endVerse) {
-                    return sprintf('%s %d:%d', $this->book->name(), $this->startChapter, $startVerse);
-                } else {
-                    return sprintf('%s %d:%d-%d', $this->book->name(), $this->startChapter, $startVerse, $endVerse);
-                }
+            if ($startsChapter && $endsChapter) {
+                return (string) $this->startChapter;
             }
-        } else {
-            // Different chapters
-            $startPart = $startVerse === 1 ? sprintf('%s %d', $this->book->name(), $this->startChapter) : sprintf('%s %d:%d', $this->book->name(), $this->startChapter, $startVerse);
-            $endPart = $isEndVerseLastOfChapter ? sprintf('%d', $this->endChapter) : sprintf('%d:%d', $this->endChapter, $endVerse);
-            
-            return sprintf('%s-%s', $startPart, $endPart);
+
+            if ($this->startVerse === $this->endVerse) {
+                return sprintf('%d:%d', $this->startChapter, $this->startVerse);
+            }
+
+            return sprintf('%d:%d-%d', $this->startChapter, $this->startVerse, $this->endVerse);
         }
+
+        // After a start verse the end keeps its verse too: "13:5-15" would read as verses 5-15 of chapter 13.
+        if (!$startsChapter) {
+            return sprintf('%d:%d-%d:%d', $this->startChapter, $this->startVerse, $this->endChapter, $this->endVerse);
+        }
+
+        return $endsChapter
+            ? sprintf('%d-%d', $this->startChapter, $this->endChapter)
+            : sprintf('%d-%d:%d', $this->startChapter, $this->endChapter, $this->endVerse);
     }
 
     public function toArray(): array
@@ -194,14 +193,13 @@ class ScriptureRange
             ]
         ];
 
-        // Only add verse to start if it's not 1 (default)
-        if ($this->startVerse !== 1) {
+        // Only add verse to start if it's not the chapter's first (default)
+        if (!VerseNumbering::startsChapter($this->book, $this->startChapter, $this->startVerse)) {
             $result['start']['verse'] = $this->startVerse;
         }
 
         // Only add verse to end if it's not the last verse of the chapter
-        $isEndVerseLastOfChapter = $this->endVerse === $this->book->chapterVerseCount($this->endChapter);
-        if (!$isEndVerseLastOfChapter) {
+        if (!VerseNumbering::endsChapter($this->book, $this->endChapter, $this->endVerse)) {
             $result['end']['verse'] = $this->endVerse;
         }
 
@@ -218,14 +216,13 @@ class ScriptureRange
                     ]
                 ];
 
-                // Add start verse if it's not 1
-                if ($exclusion['startVerse'] !== 1) {
+                // Add start verse if it's not the chapter's first
+                if (!VerseNumbering::startsChapter($this->book, $exclusion['startChapter'], $exclusion['startVerse'])) {
                     $exclusionData['start']['verse'] = $exclusion['startVerse'];
                 }
 
                 // Add end verse if it's not the last verse of the chapter
-                $isExclusionEndVerseLastOfChapter = $exclusion['endVerse'] === $this->book->chapterVerseCount($exclusion['endChapter']);
-                if (!$isExclusionEndVerseLastOfChapter) {
+                if (!VerseNumbering::endsChapter($this->book, $exclusion['endChapter'], $exclusion['endVerse'])) {
                     $exclusionData['end']['verse'] = $exclusion['endVerse'];
                 }
 
@@ -238,10 +235,8 @@ class ScriptureRange
 
     public static function fromArray(array $data, BookInterface $book): self
     {
-        $startVerse = $data['start']['verse'] ?? 1;
-        
-        // For end verse, use the actual verse count of the chapter if not specified
-        $endVerse = $data['end']['verse'] ?? $book->chapterVerseCount($data['end']['chapter']);
+        $startVerse = $data['start']['verse'] ?? VerseNumbering::firstVerse($book, $data['start']['chapter']);
+        $endVerse = $data['end']['verse'] ?? VerseNumbering::lastVerse($book, $data['end']['chapter']);
 
         $range = new self(
             $book,
@@ -254,8 +249,8 @@ class ScriptureRange
         // Add exclusions if they exist
         if (isset($data['exclude'])) {
             foreach ($data['exclude'] as $exclusionData) {
-                $exclusionStartVerse = $exclusionData['start']['verse'] ?? 1;
-                $exclusionEndVerse = $exclusionData['end']['verse'] ?? $book->chapterVerseCount($exclusionData['end']['chapter']);
+                $exclusionStartVerse = $exclusionData['start']['verse'] ?? VerseNumbering::firstVerse($book, $exclusionData['start']['chapter']);
+                $exclusionEndVerse = $exclusionData['end']['verse'] ?? VerseNumbering::lastVerse($book, $exclusionData['end']['chapter']);
                 
                 $range->addExclusion(
                     $exclusionData['start']['chapter'],
