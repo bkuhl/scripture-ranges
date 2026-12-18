@@ -78,16 +78,16 @@ class ScriptureRangeCombiner
         
         // For each chapter in the combined range, determine which verses are included
         for ($chapter = $combined->startChapter(); $chapter <= $combined->endChapter(); $chapter++) {
-            $chapterStartVerse = ($chapter === $combined->startChapter()) ? $combined->startVerse() : 1;
-            $chapterEndVerse = ($chapter === $combined->endChapter()) ? $combined->endVerse() : $book->chapterVerseCount($chapter);
+            $chapterStartVerse = ($chapter === $combined->startChapter()) ? $combined->startVerse() : VerseNumbering::firstVerse($book, $chapter);
+            $chapterEndVerse = ($chapter === $combined->endChapter()) ? $combined->endVerse() : VerseNumbering::lastVerse($book, $chapter);
 
             // Collect all included verse ranges for this chapter
             $includedRanges = [];
             foreach ($ranges as $range) {
                 if ($chapter >= $range->startChapter() && $chapter <= $range->endChapter()) {
                     // This range covers this chapter
-                    $rangeStartVerse = ($chapter === $range->startChapter()) ? $range->startVerse() : 1;
-                    $rangeEndVerse = ($chapter === $range->endChapter()) ? $range->endVerse() : $book->chapterVerseCount($chapter);
+                    $rangeStartVerse = ($chapter === $range->startChapter()) ? $range->startVerse() : VerseNumbering::firstVerse($book, $chapter);
+                    $rangeEndVerse = ($chapter === $range->endChapter()) ? $range->endVerse() : VerseNumbering::lastVerse($book, $chapter);
                     
                     // Subtract exclusions from this range
                     $actualIncluded = $this->subtractExclusionsFromVerseRange(
@@ -138,8 +138,8 @@ class ScriptureRangeCombiner
 
         foreach ($exclusions as $exclusion) {
             if ($exclusion['startChapter'] <= $chapter && $exclusion['endChapter'] >= $chapter) {
-                $exclStart = ($exclusion['startChapter'] === $chapter) ? $exclusion['startVerse'] : 1;
-                $exclEnd = ($exclusion['endChapter'] === $chapter) ? $exclusion['endVerse'] : $book->chapterVerseCount($chapter);
+                $exclStart = ($exclusion['startChapter'] === $chapter) ? $exclusion['startVerse'] : VerseNumbering::firstVerse($book, $chapter);
+                $exclEnd = ($exclusion['endChapter'] === $chapter) ? $exclusion['endVerse'] : VerseNumbering::lastVerse($book, $chapter);
 
                 $newIncluded = [];
                 foreach ($included as $range) {
@@ -191,7 +191,8 @@ class ScriptureRangeCombiner
     }
 
     /**
-     * Add an exclusion to a range
+     * Trims a single-chapter gap to verse numbers that exist, so a number the translation skips
+     * (Acts 15:34) doesn't become an exclusion.
      */
     private function addExclusionToRange(
         ScriptureRange $range,
@@ -200,6 +201,20 @@ class ScriptureRangeCombiner
         int $startVerse,
         int $endVerse
     ): void {
+        $book = $range->book();
+
+        while ($startVerse <= $endVerse && !VerseNumbering::exists($book, $startChapter, $startVerse)) {
+            $startVerse++;
+        }
+
+        while ($endVerse >= $startVerse && !VerseNumbering::exists($book, $endChapter, $endVerse)) {
+            $endVerse--;
+        }
+
+        if ($startVerse > $endVerse) {
+            return;
+        }
+
         $range->addExclusionUnsafe($startChapter, $endChapter, $startVerse, $endVerse);
     }
 }

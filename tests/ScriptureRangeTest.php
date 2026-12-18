@@ -31,7 +31,7 @@ class ScriptureRangeTest extends TestCase
     public function testSingleChapterRange(): void
     {
         $range = new ScriptureRange(MockBook::luke(), 1, 1, 1, 10);
-        $this->assertEquals('Luke 1:10', $range->reference());
+        $this->assertEquals('Luke 1:1-10', $range->reference());
     }
 
     public function testSingleVerseRange(): void
@@ -49,7 +49,7 @@ class ScriptureRangeTest extends TestCase
     public function testRangeWithNonDefaultEndVerse(): void
     {
         $range = new ScriptureRange(MockBook::genesis(), 1, 1, 1, 15);
-        $this->assertEquals('Genesis 1:15', $range->reference());
+        $this->assertEquals('Genesis 1:1-15', $range->reference());
     }
 
     public function testRangeWithBothNonDefaultVerses(): void
